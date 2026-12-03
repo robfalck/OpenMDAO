@@ -445,7 +445,9 @@ def _copy_html_into(root, subdir, html_dir):
         print(f'  removing existing {dest}')
         shutil.rmtree(dest)
     print(f'  copying {html_dir} -> {dest}')
-    shutil.copytree(html_dir, dest)
+    # .doctrees is Sphinx's pickled build cache: ~2/3 of a local build's size and
+    # useless for serving. (CI artifacts already omit it as a hidden directory.)
+    shutil.copytree(html_dir, dest, ignore=shutil.ignore_patterns('.doctrees'))
 
 
 def _write_site_metadata(root, parsed_tags, latest_stable):
@@ -526,7 +528,8 @@ def publish_to_worktree(
                         entry.unlink()
 
         try:
-            _copy_html_into(worktree, subdir, html_dir)
+            if subdir:
+                _copy_html_into(worktree, subdir, html_dir)
             if run_eviction:
                 reference_date = get_eviction_reference_date(repo_root, latest_stable)
                 evict_expired_tags(worktree, repo_root, parsed_tags, reference_date)
@@ -570,7 +573,8 @@ def publish_to_outdir(out_dir, repo_root, html_dir, subdir, run_eviction, parsed
                        latest_stable):
     """Assemble the full site tree in a plain directory (no git)."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    _copy_html_into(out_dir, subdir, html_dir)
+    if subdir:
+        _copy_html_into(out_dir, subdir, html_dir)
     if run_eviction:
         reference_date = get_eviction_reference_date(repo_root, latest_stable)
         evict_expired_tags(out_dir, repo_root, parsed_tags, reference_date)
@@ -599,15 +603,17 @@ def parse_args(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     ap.add_argument(
         '--kind',
-        choices=['latest', 'tag'],
+        choices=['latest', 'tag', 'metadata'],
         required=True,
         help="'latest' publishes to /latest/ and evicts aged-out tags; "
-        "'tag' publishes to /<tag>/.",
+        "'tag' publishes to /<tag>/; 'metadata' only regenerates switcher.json, the root "
+        "redirect and the archive page, without adding any docs.",
     )
     ap.add_argument('--tag', help='Tag name (e.g. 3.45.2). Required when --kind=tag.')
     ap.add_argument(
-        '--html-dir', required=True,
-        help='Path to the built HTML (e.g. openmdao/docs/_executed_book/_build/html).',
+        '--html-dir', default=None,
+        help='Path to the built HTML (e.g. openmdao/docs/_executed_book/_build/html). '
+        'Required unless --kind=metadata.',
     )
     ap.add_argument(
         '--repo-root', default=None, help='Repo root (default: cwd).'
@@ -658,10 +664,16 @@ def main(argv=None):
         GITHUB_PAGES_BASE_URL = default_pages_base_url(args.remote, args.repo_root)
     print(f'  docs base URL: {GITHUB_PAGES_BASE_URL}')
 
-    html_dir = Path(args.html_dir).resolve()
-    if not html_dir.is_dir():
-        print(f'HTML dir not found: {html_dir}', file=sys.stderr)
-        return 2
+    if args.kind == 'metadata':
+        html_dir = None
+    else:
+        if not args.html_dir:
+            print('--html-dir is required unless --kind=metadata', file=sys.stderr)
+            return 2
+        html_dir = Path(args.html_dir).resolve()
+        if not html_dir.is_dir():
+            print(f'HTML dir not found: {html_dir}', file=sys.stderr)
+            return 2
 
     repo_root = Path(args.repo_root).resolve() if args.repo_root else Path.cwd()
 
@@ -671,6 +683,8 @@ def main(argv=None):
     run_eviction = args.kind == 'latest'
     if args.kind == 'latest':
         subdir = 'latest'
+    elif args.kind == 'metadata':
+        subdir = None
     else:
         subdir = args.tag
         try:
@@ -686,7 +700,8 @@ def main(argv=None):
                 file=sys.stderr,
             )
             return 2
-    _validate_subdir(subdir)
+    if subdir:
+        _validate_subdir(subdir)
 
     # If this run is publishing a specific tag, always consider that tag a
     # candidate — even if `git tag -l` on the runner didn't surface it (e.g.
@@ -695,7 +710,9 @@ def main(argv=None):
     parsed_tags = get_release_tags(repo_root, extra_tags=extra)
     latest_stable_now = pick_latest_stable(parsed_tags)
 
-    commit_message = f'Publish docs for {subdir}' + (' (evict aged-out tags)' if run_eviction
+    commit_message = (
+        'Refresh docs site metadata' if subdir is None else f'Publish docs for {subdir}'
+    ) + (' (evict aged-out tags)' if run_eviction
                                                        else '')
 
     if args.out_dir:
