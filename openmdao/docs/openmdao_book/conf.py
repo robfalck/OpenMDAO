@@ -2,6 +2,7 @@
 
 import inspect
 import os
+import re
 import subprocess
 import sys
 
@@ -41,10 +42,30 @@ nb_output_stderr = 'show'
 # Set by the CI publish step; falls back to the local HEAD commit and
 # a 'latest' version for local builds (e.g. `pixi run docs`).
 GITHUB_REPO_URL = 'https://github.com/OpenMDAO/OpenMDAO'
+
+
+def _default_pages_base_url():
+    """Derive the GitHub Pages URL from the 'origin' remote, else use upstream's."""
+    upstream = 'https://openmdao.github.io/OpenMDAO/'
+    try:
+        url = subprocess.run(  # nosec: trusted, fixed argv
+            ['git', 'remote', 'get-url', 'origin'],
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return upstream
+    match = re.search(r'github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$', url)
+    if not match:
+        return upstream
+    return f'https://{match.group(1).lower()}.github.io/{match.group(2)}/'
+
+
 # Overridable so a local build can point the switcher at a local preview server
-# instead of the real gh-pages site (see publish_docs.py --out-dir).
-GITHUB_PAGES_BASE_URL = os.environ.get(
-    'OPENMDAO_DOCS_BASE_URL', 'https://openmdao.github.io/OpenMDAO/')
+# instead of the real gh-pages site (see publish_docs.py --out-dir). When unset it
+# is derived from the 'origin' remote so a fork's docs use the fork's own Pages site.
+# This must match the base URL publish_docs.py uses for switcher.json.
+GITHUB_PAGES_BASE_URL = os.environ.get('OPENMDAO_DOCS_BASE_URL') or _default_pages_base_url()
 
 
 def _get_docs_commit():

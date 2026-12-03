@@ -62,10 +62,10 @@ runs:
         OPENMDAO_DOCS_VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || 'latest' }}
       run: |
         if [[ "${{ inputs.use_pixi }}" == "true" ]]; then
-          eval "$(pixi shell-hook -e ${{ inputs.pixi_env }})"
+          pixi run -e ${{ inputs.pixi_env }} docs-build --no-rich --workers 3
+        else
+          python -m openmdao.devtools.build_docs build --no-rich --workers 3
         fi
-
-        python -m openmdao.devtools.build_docs build --no-rich --workers 3
 
     - name: Display doc build reports
       if: steps.build_docs.outcome == 'failure'

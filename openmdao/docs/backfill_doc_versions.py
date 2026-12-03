@@ -48,6 +48,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import publish_docs
+
 DEFAULT_TAGS = ['3.45.0', '3.45.1', '3.45.2']
 
 HERE = Path(__file__).resolve().parent
@@ -62,7 +64,7 @@ def _run(cmd, cwd=None, env=None):
     subprocess.run(cmd, cwd=cwd, env=env, check=True)
 
 
-def backfill_one(tag, dry_run, out_dir=None):
+def backfill_one(tag, dry_run, out_dir=None, remote='origin'):
     """
     Rebuild and publish a single switcher-era release tag.
 
@@ -76,6 +78,8 @@ def backfill_one(tag, dry_run, out_dir=None):
     out_dir : str or None
         If given, assemble the site tree in this directory instead of
         committing to gh-pages (passed through as --out-dir).
+    remote : str
+        Git remote whose gh-pages branch is updated (passed through as --remote).
     """
     print(f'\n=== Backfilling {tag} ===')
     with tempfile.TemporaryDirectory(prefix=f'backfill-{tag}-') as tmp:
@@ -87,9 +91,20 @@ def backfill_one(tag, dry_run, out_dir=None):
             # version-switcher dropdown and linkcode source links.
             shutil.copy2(REPO_ROOT / CONF_PY_RELPATH, worktree / CONF_PY_RELPATH)
 
+            for required in ('pixi.toml', 'openmdao/devtools/build_docs.py'):
+                if not (worktree / required).exists():
+                    raise SystemExit(
+                        f'{tag} has no {required}; it predates the pixi/papermill docs '
+                        'pipeline and cannot be backfilled (it belongs on the archive page).')
+
             env = os.environ.copy()
             env['OPENMDAO_DOCS_COMMIT'] = _run_capture(['git', 'rev-parse', tag], cwd=REPO_ROOT)
             env['OPENMDAO_DOCS_VERSION'] = tag
+            # The build bakes the switcher.json URL into every page, so it must match the
+            # Pages site of the remote being published to (publish_docs.py uses the same).
+            env.setdefault(
+                'OPENMDAO_DOCS_BASE_URL',
+                publish_docs.default_pages_base_url(remote, REPO_ROOT))
 
             _run(['pixi', 'install', '-e', 'dev'], cwd=worktree, env=env)
             # `pixi install` only resolves the declared dependencies; openmdao
@@ -105,7 +120,12 @@ def backfill_one(tag, dry_run, out_dir=None):
             # The Julia AD notebook needs omjlcomps/juliacall/juliapkg on top
             # of the base dev env (requires a Julia toolchain to already be
             # installed on the machine -- not something this script sets up).
-            _run(['pixi', 'run', '-e', 'dev', 'install-julia-deps'], cwd=worktree, env=env)
+            # Only releases from the Julia-notebook era define this task; older ones
+            # neither need nor have it.
+            if 'install-julia-deps' in (worktree / 'pixi.toml').read_text():
+                _run(['pixi', 'run', '-e', 'dev', 'install-julia-deps'], cwd=worktree, env=env)
+            else:
+                print('  no install-julia-deps task in this release; skipping Julia deps')
             _run(
                 ['pixi', 'run', '-e', 'dev', 'python', '-m',
                  'openmdao.devtools.build_docs', 'build', '--no-rich'],
@@ -118,11 +138,12 @@ def backfill_one(tag, dry_run, out_dir=None):
                 '--kind', 'tag', '--tag', tag, '--html-dir', str(html_dir),
                 '--repo-root', str(REPO_ROOT),
             ]
+            publish_cmd += ['--remote', remote]
             if out_dir:
                 publish_cmd += ['--out-dir', str(out_dir)]
             elif dry_run:
                 publish_cmd.append('--dry-run')
-            _run(publish_cmd)
+            _run(publish_cmd, env=env)
         finally:
             _run(['git', 'worktree', 'remove', '--force', str(worktree)], cwd=REPO_ROOT)
 
@@ -157,6 +178,10 @@ def parse_args(argv):
         help='Build normally but skip the final `git push` of gh-pages.',
     )
     ap.add_argument(
+        '--remote', choices=['origin', 'upstream'], default='origin',
+        help='Git remote whose gh-pages branch is updated (default: origin).',
+    )
+    ap.add_argument(
         '--out-dir', default=None,
         help='Assemble the full site tree for all requested tags in this '
         'directory instead of committing to gh-pages (no git involved). '
@@ -183,7 +208,7 @@ def main(argv=None):
     args = parse_args(argv)
     out_dir = Path(args.out_dir).resolve() if args.out_dir else None
     for tag in args.tags:
-        backfill_one(tag, args.dry_run, out_dir)
+        backfill_one(tag, args.dry_run, out_dir, args.remote)
     print('\nDone.')
     return 0
 

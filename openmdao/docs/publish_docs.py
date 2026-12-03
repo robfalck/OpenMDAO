@@ -70,18 +70,55 @@ from packaging.version import InvalidVersion, Version
 
 SAFE_SUBDIR_RE = re.compile(r'^[A-Za-z0-9._-]+$')
 
+UPSTREAM_PAGES_BASE_URL = 'https://openmdao.github.io/OpenMDAO/'
+
+
+def default_pages_base_url(remote='origin', repo_root=None):
+    """
+    Derive the GitHub Pages base URL from the URL of a git remote.
+
+    Parameters
+    ----------
+    remote : str
+        Name of the git remote, e.g. 'origin' or 'upstream'.
+    repo_root : str or Path or None
+        Directory to run git in (default: cwd).
+
+    Returns
+    -------
+    str
+        The Pages URL (with trailing slash) for the remote's GitHub owner and repository,
+        or the upstream OpenMDAO URL if the remote is missing or not a GitHub remote.
+    """
+    try:
+        url = subprocess.run(
+            ['git', 'remote', 'get-url', remote], cwd=repo_root, check=True,
+            capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return UPSTREAM_PAGES_BASE_URL
+    match = re.search(r'github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$', url)
+    if not match:
+        return UPSTREAM_PAGES_BASE_URL
+    return f'https://{match.group(1).lower()}.github.io/{match.group(2)}/'
+
+
 # Overridable so a local preview (--out-dir + `python -m http.server`) can point
-# the generated switcher.json at the local server instead of the
-# real gh-pages site. Must match OPENMDAO_DOCS_BASE_URL used for the doc build
-# itself (see openmdao_book/conf.py) for the dropdown to resolve correctly.
-GITHUB_PAGES_BASE_URL = os.environ.get(
-    'OPENMDAO_DOCS_BASE_URL', 'https://openmdao.github.io/OpenMDAO/')
+# the generated switcher.json at the local server instead of the real gh-pages
+# site. When unset, main() derives it from the URL of the --remote git remote so
+# that publishing to a fork links to the fork's own Pages site. It must match
+# the OPENMDAO_DOCS_BASE_URL used for the doc build itself (see openmdao_book/conf.py,
+# which derives it from 'origin' when unset) or the version dropdown will not resolve.
+GITHUB_PAGES_BASE_URL = os.environ.get('OPENMDAO_DOCS_BASE_URL', UPSTREAM_PAGES_BASE_URL)
 GITHUB_RELEASES_URL = 'https://github.com/OpenMDAO/OpenMDAO/releases/tag'
 GITHUB_RELEASE_DOWNLOAD_URL = 'https://github.com/OpenMDAO/OpenMDAO/releases/download'
 
 # The first release tag built with the dropdown-capable Sphinx/papermill pipeline.
 # Tags older than this are never published to gh-pages (see module docstring).
 MIN_SWITCHER_VERSION = Version('3.45.0')
+
+# The oldest release that has a docs archive (a docs tarball attached to its GitHub
+# Release). Older tags are not listed on the archive page or in the switcher at all.
+MIN_ARCHIVE_VERSION = Version('3.33.0')
 
 # How long a release tag's docs stay live on gh-pages before the --kind latest
 # eviction sweep replaces them with a redirect stub to archive/.
@@ -233,6 +270,27 @@ def evict_expired_tags(root, repo_root, parsed_tags, reference_date):
     return evicted
 
 
+def get_archived_tags(root, parsed_tags):
+    """
+    Return the tags that belong on the archive page and in the switcher as archived.
+
+    These are tags at or above MIN_ARCHIVE_VERSION that are not currently hosted under `root`.
+
+    Parameters
+    ----------
+    root : Path
+        Root of the site tree.
+    parsed_tags : list of (Version, str)
+        All release tags, newest first.
+
+    Returns
+    -------
+    list of str
+        Archived tag names, newest first.
+    """
+    return [tag for v, tag in parsed_tags if v >= MIN_ARCHIVE_VERSION and not _is_live(root, tag)]
+
+
 def _is_live(root, tag):
     """Return True if `tag` has a currently-hosted (non-stub) directory under root."""
     tag_dir = root / tag
@@ -250,10 +308,11 @@ def build_switcher_json(root, parsed_tags, latest_stable):
 
     The payload is a flat list of {name?, version, url, preferred?} entries, in
     the schema pydata-sphinx-theme's version-switcher component expects. We only
-    list a release tag if it is currently live under `root` (see _is_live), so
-    the switcher never links to a 404 or a redirect stub — except for the
-    trailing archive entry, which always points at the (always-present)
-    archive/ page.
+    link a hosted release tag only if it is currently live under `root` (see
+    _is_live), so the switcher never links to a 404 or a redirect stub. Releases
+    that are not hosted (and are at least MIN_ARCHIVE_VERSION) get an '(archived)'
+    entry linking to their GitHub Releases page, and the trailing archive entry
+    always points at the (always-present) archive/ page.
     """
     entries = []
     if (root / 'latest').is_dir():
@@ -269,6 +328,13 @@ def build_switcher_json(root, parsed_tags, latest_stable):
             entry['name'] = f'{tag} (stable)'
             entry['preferred'] = True
         entries.append(entry)
+
+    # Releases that are not hosted here: link each to its GitHub Releases page
+    # (where the docs tarball asset lives) so any past release can be picked.
+    for tag in get_archived_tags(root, parsed_tags):
+        entries.append({
+            'name': f'{tag} (archived)', 'version': tag, 'url': f'{GITHUB_RELEASES_URL}/{tag}',
+        })
 
     entries.append({
         'name': 'Older releases (archive)',
@@ -393,7 +459,7 @@ def _write_site_metadata(root, parsed_tags, latest_stable):
     (root / 'index.html').write_text(LANDING_HTML)
     print(f'  wrote {root / "index.html"}')
 
-    archived_tags = [tag for v, tag in parsed_tags if not _is_live(root, tag)]
+    archived_tags = get_archived_tags(root, parsed_tags)
     archive_dir = root / 'archive'
     archive_dir.mkdir(exist_ok=True)
     (archive_dir / 'index.html').write_text(build_archive_html(archived_tags))
@@ -411,19 +477,34 @@ def _write_site_metadata(root, parsed_tags, latest_stable):
 
 
 def publish_to_worktree(
-    repo_root, html_dir, subdir, run_eviction, parsed_tags, latest_stable, dry_run, commit_message
+    repo_root, html_dir, subdir, run_eviction, parsed_tags, latest_stable, dry_run, commit_message,
+    remote='origin'
 ):
-    """Check out gh-pages in a worktree, drop in the subdir, refresh metadata, commit, push."""
+    """
+    Check out gh-pages in a worktree, drop in the subdir, refresh metadata, commit, push.
+
+    The gh-pages branch is fetched from and pushed to the git remote named by `remote`.
+    """
     with tempfile.TemporaryDirectory(prefix='ghp-worktree-') as tmp:
         worktree = Path(tmp) / 'gh-pages'
+
+        # Drop registrations of worktrees whose directories no longer exist (e.g. from an
+        # earlier interrupted run). Otherwise a stale entry can still claim the gh-pages
+        # branch and make git refuse to check it out again.
+        _run(['git', 'worktree', 'prune'], cwd=repo_root)
 
         # gh-pages might not exist on the remote yet. Try to fetch; if that
         # fails, reuse a local gh-pages branch from an earlier local-only
         # publish if there is one, otherwise create a fresh orphan branch.
         try:
-            _run(['git', 'fetch', 'origin', 'gh-pages'], cwd=repo_root)
-            _run(['git', 'worktree', 'add', str(worktree), 'origin/gh-pages'], cwd=repo_root)
-            _run(['git', 'checkout', '-B', 'gh-pages'], cwd=worktree)
+            _run(['git', 'fetch', remote, 'gh-pages'], cwd=repo_root)
+            # Detached on purpose: this never touches (or conflicts with) a local gh-pages
+            # branch that may be checked out in another worktree. The push below targets
+            # the remote branch explicitly via HEAD:gh-pages.
+            _run(
+                ['git', 'worktree', 'add', '--detach', str(worktree), f'{remote}/gh-pages'],
+                cwd=repo_root,
+            )
         except subprocess.CalledProcessError:
             has_local_branch = bool(
                 _run(['git', 'branch', '--list', 'gh-pages'], cwd=repo_root, capture=True)
@@ -467,7 +548,7 @@ def publish_to_worktree(
             if dry_run:
                 print('  --dry-run: skipping git push')
             else:
-                _run(['git', 'push', 'origin', 'gh-pages'], cwd=worktree)
+                _run(['git', 'push', remote, 'HEAD:gh-pages'], cwd=worktree)
         finally:
             # Always release the worktree so the temp dir can be cleaned.
             # We swallow only expected filesystem/subprocess failures here so
@@ -538,6 +619,13 @@ def parse_args(argv):
         'of pushing to gh-pages. Useful for local preview.',
     )
     ap.add_argument(
+        '--remote',
+        choices=['origin', 'upstream'],
+        default='origin',
+        help="Git remote whose gh-pages branch is fetched and pushed to "
+        "(default: origin). Ignored when --out-dir is set.",
+    )
+    ap.add_argument(
         '--dry-run',
         action='store_true',
         help='Skip the final `git push`. Ignored when --out-dir is set.',
@@ -564,6 +652,11 @@ def main(argv=None):
     if args.kind == 'tag' and not args.tag:
         print('--tag is required when --kind=tag', file=sys.stderr)
         return 2
+
+    global GITHUB_PAGES_BASE_URL
+    if 'OPENMDAO_DOCS_BASE_URL' not in os.environ:
+        GITHUB_PAGES_BASE_URL = default_pages_base_url(args.remote, args.repo_root)
+    print(f'  docs base URL: {GITHUB_PAGES_BASE_URL}')
 
     html_dir = Path(args.html_dir).resolve()
     if not html_dir.is_dir():
@@ -627,6 +720,7 @@ def main(argv=None):
             latest_stable=latest_stable_now,
             dry_run=args.dry_run,
             commit_message=commit_message,
+            remote=args.remote,
         )
         print('Done.' + (' (dry-run)' if args.dry_run else ''))
 

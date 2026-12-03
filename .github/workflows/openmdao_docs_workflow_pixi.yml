@@ -196,26 +196,23 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - name: 'Setup OpenMDAO pixi Environment'
+        uses: ./.github/actions/setup_openmdao_pixi
         with:
-          python-version: '3.x'
+          environment: dev
+          openmdao_install_from: none
 
-      - name: Install publish_docs.py dependencies
-        run: pip install packaging
-
+      # Place the built docs where the pixi docs-publish-* tasks expect them.
       - name: Download built docs
         uses: actions/download-artifact@v7
         with:
           name: built-docs-artifact
-          path: built-docs
+          path: openmdao/docs/_executed_book/_build/html
 
       - name: Publish latest docs
         if: github.event_name != 'release'
-        run: python openmdao/docs/publish_docs.py --kind latest --html-dir built-docs
+        run: pixi run -e dev docs-publish-latest
 
       - name: Publish release docs
         if: github.event_name == 'release'
-        run: |
-          python openmdao/docs/publish_docs.py --kind tag \
-            --tag "${{ github.event.release.tag_name }}" --html-dir built-docs
+        run: pixi run -e dev docs-publish-tag --tag "${{ github.event.release.tag_name }}"
