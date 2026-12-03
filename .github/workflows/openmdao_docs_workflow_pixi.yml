@@ -7,7 +7,7 @@ on:
   pull_request:
     branches: [ master ]
 
-  # Trigger on release, to publish release versioned docs to openmdao.org
+  # Trigger on release, to publish a versioned docs build to gh-pages
   release:
     types: [published]
 
@@ -37,6 +37,12 @@ concurrency:
 run-name:  ${{ inputs.run_name }}
 
 permissions: {}
+
+env:
+  # Base URL of the GitHub Pages site for the repository running this workflow
+  # (works for the upstream repo and for forks). Consumed by conf.py and
+  # publish_docs.py for the version switcher and landing/archive pages.
+  OPENMDAO_DOCS_BASE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
 
 jobs:
 
@@ -158,13 +164,58 @@ jobs:
           eval "$(pixi shell-hook -e ${{ matrix.PIXI_ENVIRONMENT }})"
           python -m build_pyoptsparse.snopt_module SNOPT/src
 
-      - name: 'Build and Optionally Publish Docs'
+      - name: 'Build Docs'
         id: build_docs
         uses: ./.github/actions/build_docs
         with:
           matrix_name: ${{ matrix.NAME }}
           use_snopt: ${{ format('{0}', matrix.SNOPT != '') }}
-          SECRET_docs_location: ${{ secrets.DOCS_LOCATION }}
           SECRET_slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
           publish: ${{ matrix.PUBLISH }}
           use_pixi: 'true'
+
+  publish-docs:
+    needs: tests
+    if: github.event_name != 'pull_request' && needs.tests.result == 'success'
+
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: write
+
+    steps:
+
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+
+      - name: Install publish_docs.py dependencies
+        run: pip install packaging
+
+      - name: Download built docs
+        uses: actions/download-artifact@v7
+        with:
+          name: built-docs-artifact
+          path: built-docs
+
+      - name: Publish latest docs
+        if: github.event_name != 'release'
+        run: python openmdao/docs/publish_docs.py --kind latest --html-dir built-docs
+
+      - name: Publish release docs
+        if: github.event_name == 'release'
+        run: |
+          python openmdao/docs/publish_docs.py --kind tag \
+            --tag "${{ github.event.release.tag_name }}" --html-dir built-docs
