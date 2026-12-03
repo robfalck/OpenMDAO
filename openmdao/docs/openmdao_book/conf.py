@@ -93,6 +93,14 @@ html_static_path = ['_static']
 html_theme_options = {
     'navigation_with_keys': False,
     'navbar_end': ['version-switcher', 'navbar-icon-links'],
+    'icon_links': [
+        {
+            'name': 'GitHub',
+            'url': GITHUB_REPO_URL,
+            'icon': 'fa-brands fa-github',
+            'type': 'fontawesome',
+        },
+    ],
     'switcher': {
         'json_url': f'{GITHUB_PAGES_BASE_URL}switcher.json',
         'version_match': _DOCS_VERSION,
