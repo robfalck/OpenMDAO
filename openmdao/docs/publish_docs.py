@@ -2,10 +2,10 @@
 Publish OpenMDAO documentation to the gh-pages branch under a versioned subdirectory.
 
 Layout produced on gh-pages:
-    /                  landing page (index.html) with a version picker
-    /switcher.json     machine-readable version list, consumed both by the landing
-                        page and by the live pydata-sphinx-theme navbar dropdown
-                        baked into every doc page (see openmdao_book/conf.py)
+    /                  index.html that redirects to /latest/
+    /switcher.json     machine-readable version list, consumed by the live
+                        pydata-sphinx-theme navbar dropdown baked into every doc
+                        page (see openmdao_book/conf.py)
     /archive/          static index of releases that are not (or no longer) hosted
                         here, each linking to that release's GitHub Releases page
     /latest/           build from tip of master, refreshed on every merge to master
@@ -71,12 +71,13 @@ from packaging.version import InvalidVersion, Version
 SAFE_SUBDIR_RE = re.compile(r'^[A-Za-z0-9._-]+$')
 
 # Overridable so a local preview (--out-dir + `python -m http.server`) can point
-# the generated switcher.json/landing page at the local server instead of the
+# the generated switcher.json at the local server instead of the
 # real gh-pages site. Must match OPENMDAO_DOCS_BASE_URL used for the doc build
 # itself (see openmdao_book/conf.py) for the dropdown to resolve correctly.
 GITHUB_PAGES_BASE_URL = os.environ.get(
     'OPENMDAO_DOCS_BASE_URL', 'https://openmdao.github.io/OpenMDAO/')
 GITHUB_RELEASES_URL = 'https://github.com/OpenMDAO/OpenMDAO/releases/tag'
+GITHUB_RELEASE_DOWNLOAD_URL = 'https://github.com/OpenMDAO/OpenMDAO/releases/download'
 
 # The first release tag built with the dropdown-capable Sphinx/papermill pipeline.
 # Tags older than this are never published to gh-pages (see module docstring).
@@ -239,7 +240,7 @@ def _is_live(root, tag):
 
 
 # ---------------------------------------------------------------------------
-# switcher.json + landing page + archive page
+# switcher.json + root redirect + archive page
 # ---------------------------------------------------------------------------
 
 
@@ -282,105 +283,12 @@ LANDING_HTML = '''<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <title>OpenMDAO Documentation</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-  :root { color-scheme: light dark; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
-                     "Helvetica Neue", Arial, sans-serif;
-         max-width: 720px; margin: 3rem auto; padding: 0 1.25rem;
-         line-height: 1.55; }
-  h1 { margin-bottom: 0.25rem; }
-  .sub { color: #666; margin-top: 0; }
-  .primary { display: flex; gap: 0.75rem; flex-wrap: wrap; margin: 1.5rem 0; }
-  .primary a { display: inline-block; padding: 0.6rem 1rem; border-radius: 6px;
-               text-decoration: none; border: 1px solid #ccc; }
-  .primary a.stable { background: #0b5cff; color: white; border-color: #0b5cff; }
-  .picker { margin: 2rem 0 1rem; }
-  .picker label { display: block; font-weight: 600; margin-bottom: 0.35rem; }
-  .picker select { padding: 0.5rem; min-width: 16rem; font-size: 1rem; }
-  ul.versions { padding-left: 1.25rem; }
-  ul.versions li { margin: 0.15rem 0; }
-  .kind-latest { color: #8a5a00; }
-  .empty { color: #999; font-style: italic; }
-  @media (prefers-color-scheme: dark) {
-    body { background: #14161a; color: #e6e6e6; }
-    .sub { color: #9aa0a6; }
-    .primary a { border-color: #3a3f47; color: #e6e6e6; }
-    .primary a.stable { background: #4c8bf5; border-color: #4c8bf5; color: white; }
-  }
-</style>
+<meta http-equiv="refresh" content="0; url=latest/">
+<link rel="canonical" href="latest/">
+<script>window.location.replace('latest/' + window.location.hash);</script>
 </head>
 <body>
-<h1>OpenMDAO Documentation</h1>
-<p class="sub">Pick a version below. Releases more than two years older than the latest
-release are listed on the <a href="archive/">archive page</a> instead of being hosted here.</p>
-
-<div class="primary" id="primary-links"></div>
-
-<div class="picker">
-  <label for="version-select">All versions</label>
-  <select id="version-select"></select>
-</div>
-
-<h3>All published versions</h3>
-<ul class="versions" id="version-list"></ul>
-
-<script>
-(async function () {
-  const primary = document.getElementById('primary-links');
-  const select = document.getElementById('version-select');
-  const list = document.getElementById('version-list');
-
-  let versions;
-  try {
-    const resp = await fetch('switcher.json', {cache: 'no-store'});
-    versions = await resp.json();
-  } catch (e) {
-    primary.innerHTML = '<span class="empty">Could not load switcher.json.</span>';
-    return;
-  }
-
-  if (!versions || !versions.length) {
-    primary.innerHTML = '<span class="empty">No versions published yet.</span>';
-    return;
-  }
-
-  const preferred = versions.find(v => v.preferred);
-  if (preferred) {
-    const a = document.createElement('a');
-    a.href = preferred.url;
-    a.className = 'stable';
-    a.textContent = 'Latest stable (' + preferred.version + ')';
-    primary.appendChild(a);
-  }
-  const latest = versions.find(v => v.version === 'latest');
-  if (latest) {
-    const a = document.createElement('a');
-    a.href = latest.url;
-    a.textContent = 'Development (latest)';
-    primary.appendChild(a);
-  }
-
-  for (const v of versions) {
-    const label = v.name || v.version;
-    const opt = document.createElement('option');
-    opt.value = v.url;
-    opt.textContent = label;
-    select.appendChild(opt);
-
-    const li = document.createElement('li');
-    const a = document.createElement('a');
-    a.href = v.url;
-    a.textContent = label;
-    if (v.version === 'latest') a.className = 'kind-latest';
-    li.appendChild(a);
-    list.appendChild(li);
-  }
-  select.addEventListener('change', () => {
-    if (select.value) window.location.href = select.value;
-  });
-})();
-</script>
+<p>Redirecting to the <a href="latest/">latest documentation</a>.</p>
 </body>
 </html>
 '''
@@ -392,9 +300,9 @@ def build_archive_html(archived_tags):
 
     This covers both releases older than MIN_SWITCHER_VERSION (never hosted)
     and releases that were hosted but have since been evicted for being older
-    than MAX_TAG_AGE. Each entry links to that release's GitHub Releases page,
-    where the ``openmdao-<tag>-docs.tar.gz`` asset can be downloaded and served
-    locally.
+    than MAX_TAG_AGE. Each entry links to that release's GitHub Releases page
+    and directly to its ``openmdao-<tag>-docs.tar.gz`` asset, which can be
+    downloaded and served locally.
 
     Parameters
     ----------
@@ -407,7 +315,9 @@ def build_archive_html(archived_tags):
         The rendered HTML page.
     """
     items = '\n'.join(
-        f'  <li><a href="{GITHUB_RELEASES_URL}/{tag}">{tag}</a></li>'
+        f'  <li><a href="{GITHUB_RELEASES_URL}/{tag}">{tag}</a>'
+        f' (<a href="{GITHUB_RELEASE_DOWNLOAD_URL}/{tag}/openmdao-{tag}-docs.tar.gz">'
+        f'download docs</a>)</li>'
         for tag in archived_tags
     ) or '  <li class="empty">No archived releases yet.</li>'
 

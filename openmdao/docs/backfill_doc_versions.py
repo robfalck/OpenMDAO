@@ -37,6 +37,7 @@ Usage:
     python openmdao/docs/backfill_doc_versions.py
     python openmdao/docs/backfill_doc_versions.py --tags 3.45.0 3.45.1
     python openmdao/docs/backfill_doc_versions.py --dry-run
+    python openmdao/docs/backfill_doc_versions.py --out-dir /tmp/site
 """
 
 import argparse
@@ -61,7 +62,7 @@ def _run(cmd, cwd=None, env=None):
     subprocess.run(cmd, cwd=cwd, env=env, check=True)
 
 
-def backfill_one(tag, dry_run):
+def backfill_one(tag, dry_run, out_dir=None):
     """
     Rebuild and publish a single switcher-era release tag.
 
@@ -72,6 +73,9 @@ def backfill_one(tag, dry_run):
     dry_run : bool
         If True, build normally but pass --dry-run through to publish_docs.py
         (no `git push` of the gh-pages branch).
+    out_dir : str or None
+        If given, assemble the site tree in this directory instead of
+        committing to gh-pages (passed through as --out-dir).
     """
     print(f'\n=== Backfilling {tag} ===')
     with tempfile.TemporaryDirectory(prefix=f'backfill-{tag}-') as tmp:
@@ -114,7 +118,9 @@ def backfill_one(tag, dry_run):
                 '--kind', 'tag', '--tag', tag, '--html-dir', str(html_dir),
                 '--repo-root', str(REPO_ROOT),
             ]
-            if dry_run:
+            if out_dir:
+                publish_cmd += ['--out-dir', str(out_dir)]
+            elif dry_run:
                 publish_cmd.append('--dry-run')
             _run(publish_cmd)
         finally:
@@ -150,6 +156,13 @@ def parse_args(argv):
         '--dry-run', action='store_true',
         help='Build normally but skip the final `git push` of gh-pages.',
     )
+    ap.add_argument(
+        '--out-dir', default=None,
+        help='Assemble the full site tree for all requested tags in this '
+        'directory instead of committing to gh-pages (no git involved). '
+        'Preview with `python -m http.server -d <dir>` and set '
+        'OPENMDAO_DOCS_BASE_URL to the local URL (e.g. http://localhost:8000/).',
+    )
     return ap.parse_args(argv)
 
 
@@ -168,8 +181,9 @@ def main(argv=None):
         Process exit code.
     """
     args = parse_args(argv)
+    out_dir = Path(args.out_dir).resolve() if args.out_dir else None
     for tag in args.tags:
-        backfill_one(tag, args.dry_run)
+        backfill_one(tag, args.dry_run, out_dir)
     print('\nDone.')
     return 0
 
