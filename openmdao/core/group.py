@@ -170,6 +170,9 @@ class Group(System):
         Cache for the system graph.
     _key_owner : dict
         The owning rank keyed by absolute jacobian key.
+    _key_wrt_root : dict
+        For jacobian keys whose 'of' and 'wrt' variables are never local on the same rank, the
+        lowest rank where the 'wrt' variable is local, keyed by absolute jacobian key.
     """
 
     def __init__(self, **kwargs):
@@ -204,6 +207,7 @@ class Group(System):
         self._is_explicit = None
         self._sys_graph_cache = None
         self._key_owner = None
+        self._key_wrt_root = {}
 
         # TODO: we cannot set the solvers with property setters at the moment
         # because our lint check thinks that we are defining new attributes
@@ -4169,6 +4173,7 @@ class Group(System):
                 sizes_out = self._var_sizes['output']
                 sizes_in = self._var_sizes['input']
                 owner_dict = {}
+                wrt_root = self._key_wrt_root = {}
                 for keys in self.comm.allgather(remote_keys):
                     for key in keys:
                         if key not in owner_dict:
@@ -4185,12 +4190,34 @@ class Group(System):
                                     break
                             else:  # no rank was found where both were local. Use 'of' local rank
                                 owner_dict[key] = np.min(np.nonzero(ofsizes)[0])
+                                # The owner needs the wrt vector from a rank where it is local.
+                                wrt_ranks = np.nonzero(wrtsizes)[0]
+                                wrt_meta = allouts[wrt] if wrt in allouts else \
+                                    self._var_allprocs_abs2meta['input'][wrt]
+                                if wrt_ranks.size and not wrt_meta['distributed']:
+                                    wrt_root[key] = int(wrt_ranks[0])
 
                 self._key_owner = owner_dict
             else:
                 self._key_owner = {}
 
         return self._key_owner
+
+    def _get_subjac_wrt_roots(self):
+        """
+        Return the lowest rank where the 'wrt' is local for keys where it is never local with 'of'.
+
+        These are the jacobian keys of a group approximating its jacobian where no rank has both
+        the 'of' and the 'wrt' variable, so the 'wrt' vector must be sent to the owning rank to
+        apply the subjacobian.
+
+        Returns
+        -------
+        dict
+            Dictionary of ranks keyed by subjac key.
+        """
+        self._get_subjac_owners()
+        return self._key_wrt_root
 
 
 def iter_solver_info(system):

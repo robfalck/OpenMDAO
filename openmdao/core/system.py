@@ -6463,6 +6463,9 @@ class System(object, metaclass=SystemMetaclass):
     def _get_subjac_owners(self):
         return {}
 
+    def _get_subjac_wrt_roots(self):
+        return {}
+
     def run_validation(self):
         """
         Run validate method on all systems below this system.

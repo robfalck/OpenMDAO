@@ -19,6 +19,9 @@ class DictionaryJacobian(Jacobian):
     ----------
     _has_children : bool
         True if the system has children, False otherwise.
+    _remote_subjacs : dict or None
+        Subjacs owned by this rank whose 'wrt' variable is not local to any rank that also has
+        the 'of' variable, keyed by absolute name.  None until they are first needed.
     """
 
     def __init__(self, system):
@@ -27,10 +30,97 @@ class DictionaryJacobian(Jacobian):
         """
         super().__init__(system)
         self._has_children = bool(system._subsystems_allprocs)
+        self._remote_subjacs = None
         self._setup(system)
 
     def _setup(self, system):
         self._subjacs = self._get_subjacs(system)
+
+    def _get_remote_subjacs(self, system):
+        """
+        Return the subjacs owned by this rank whose 'wrt' variable is not local to this rank.
+
+        The 'wrt' variable of these subjacs is never local on the same rank as the 'of' variable,
+        so they are not part of the regular subjacs.  They exist only in groups that approximate
+        their jacobian under MPI.
+
+        Parameters
+        ----------
+        system : System
+            System that is updating this jacobian.
+
+        Returns
+        -------
+        dict
+            Dictionary of subjacs keyed by absolute names.
+        """
+        if self._remote_subjacs is None:
+            self._remote_subjacs = remote = {}
+            wrt_roots = system._get_subjac_wrt_roots()
+            if wrt_roots:
+                owners = system._get_subjac_owners()
+                for key in wrt_roots:
+                    if owners[key] == system.comm.rank:
+                        meta = self._subjacs_info[key]
+                        remote[key] = self._subjac_from_meta(key, meta,
+                                                             self._output_slices[key[0]],
+                                                             slice(0, meta['shape'][1]), True,
+                                                             self.dtype)
+
+        return self._remote_subjacs
+
+    def _pre_update(self, dtype):
+        """
+        Pre-update the jacobian.
+
+        Parameters
+        ----------
+        dtype : dtype
+            The dtype of the jacobian.
+        """
+        if dtype.kind != self.dtype.kind and self._remote_subjacs:
+            for subjac in self._remote_subjacs.values():
+                subjac.set_dtype(dtype)
+
+        super()._pre_update(dtype)
+
+    def _reset_subjacs(self, system):
+        """
+        Reset the subjacs so that they are recreated the next time they are needed.
+
+        Parameters
+        ----------
+        system : System
+            System that is updating this jacobian.
+        """
+        self._remote_subjacs = None
+        super()._reset_subjacs(system)
+
+    def set_col(self, system, icol, column):
+        """
+        Set a column of the jacobian.
+
+        Parameters
+        ----------
+        system : System
+            The system that owns this jacobian.
+        icol : int
+            Column index.
+        column : ndarray
+            Column value.
+        """
+        super().set_col(system, icol, column)
+
+        remote_subjacs = self._remote_subjacs
+        if remote_subjacs is None:
+            remote_subjacs = self._get_remote_subjacs(system)
+
+        if remote_subjacs:
+            wrt, loc_idx = self._col_mapper.index2key_rel(icol)
+            for of, start, end, _, _ in system._get_jac_ofs():
+                key = (of, wrt)
+                if key in remote_subjacs:
+                    remote_subjacs[key].set_col(loc_idx, column[start:end])
 
     def _apply(self, system, d_inputs, d_outputs, d_residuals, mode):
         """
@@ -64,6 +154,7 @@ class DictionaryJacobian(Jacobian):
         randgen = self._randgen
 
         key_owners = system._get_subjac_owners()
+        wrt_roots = system._get_subjac_wrt_roots()
 
         with system._unscaled_context(outputs=[d_outputs], residuals=[d_residuals]):
             for abs_key in self._get_ordered_subjac_keys(system):
@@ -77,6 +168,11 @@ class DictionaryJacobian(Jacobian):
                     wrtvec = abs_ins(other_name)
                 else:
                     wrtvec = None
+
+                if abs_key in wrt_roots:
+                    self._apply_remote_wrt(system, abs_key, key_owners[abs_key],
+                                           wrt_roots[abs_key], ofvec, wrtvec, d_residuals, fwd)
+                    continue
 
                 if self._has_children and abs_key in system._cross_keys and abs_key in key_owners:
                     wrtowner = key_owners[abs_key]
@@ -111,6 +207,65 @@ class DictionaryJacobian(Jacobian):
                                     d_outputs._abs_set_val(other_name, left_vec)
                                 elif other_name in d_inp_names:
                                     d_inputs._abs_set_val(other_name, left_vec)
+
+    def _apply_remote_wrt(self, system, abs_key, owner, root, ofvec, wrtvec, d_residuals, fwd):
+        """
+        Apply a subjac whose 'wrt' variable is never local on a rank that has the 'of' variable.
+
+        Only the owning rank has the subjac. In fwd mode it receives the 'wrt' vector from the root
+        rank and shares the updated 'of' vector with the other ranks. In rev mode it shares its
+        contribution to the 'wrt' vector with the ranks where 'wrt' is local.
+
+        Parameters
+        ----------
+        system : System
+            System that is updating this jacobian.
+        abs_key : tuple
+            The (of, wrt) key.
+        owner : int
+            The rank that owns the subjac.
+        root : int
+            The rank that sends the 'wrt' vector to the owner in fwd mode.
+        ofvec : ndarray or None
+            The residuals vector of the 'of' variable if it is local.
+        wrtvec : ndarray or None
+            The vector of the 'wrt' variable if it is local.
+        d_residuals : Vector
+            Residuals linear vector.
+        fwd : bool
+            True for fwd mode, False for rev.
+        """
+        comm = system.comm
+        is_owner = comm.rank == owner
+
+        if is_owner:
+            subjac = self._get_remote_subjacs(system)[abs_key]
+            val = subjac.info['val'] if self._randgen is None else \
+                subjac.get_rand_val(self._randgen)
+
+        if fwd:
+            if comm.rank == root:
+                comm.send(wrtvec, dest=owner)
+
+            result = None
+            if is_owner:
+                wrtvec = comm.recv(source=root)
+                if ofvec is not None and wrtvec is not None:
+                    ofvec += val @ wrtvec
+                result = ofvec
+
+            result = comm.bcast(result, root=owner)
+            if result is not None and not is_owner and ofvec is not None:
+                d_residuals._abs_set_val(abs_key[0], result)
+
+        else:
+            contrib = None
+            if is_owner and ofvec is not None:
+                contrib = val.T @ ofvec
+
+            contrib = comm.bcast(contrib, root=owner)
+            if contrib is not None and wrtvec is not None:
+                wrtvec += contrib
 
 
 def _meta_with_zero_val(meta):

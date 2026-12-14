@@ -3239,6 +3239,53 @@ class TestFDWithParallelSubGroups(unittest.TestCase):
         assert_check_totals(prob.check_totals(method='fd', out_stream=None), atol=3e-6)
 
 
+    def _check_crisscross_totals(self, mode):
+        # Each approximated output depends on a design variable that lives on the other rank.
+        prob = om.Problem(reports=False)
+        model = prob.model
+        model.add_subsystem('p', om.IndepVarComp('x', np.ones(3)))
+        model.add_subsystem('p2', om.IndepVarComp('x', np.ones(3)))
+
+        sub = model.add_subsystem('sub', om.Group())
+        par = sub.add_subsystem('par', om.ParallelGroup())
+        par.add_subsystem('C1', om.ExecComp('y = 2.*x', shape=3))
+        par.add_subsystem('C2', om.ExecComp('y = 3.*x', shape=3))
+        par2 = sub.add_subsystem('par2', om.ParallelGroup())
+        par2.add_subsystem('C1a', om.ExecComp('y = 2.*x', shape=3))
+        par2.add_subsystem('C2a', om.ExecComp('y = 3.*x', shape=3))
+        sub.add_subsystem('C3', om.ExecComp('y = x1 + x2', shape=3))
+
+        model.connect('p.x', 'sub.par.C1.x')
+        model.connect('p2.x', 'sub.par.C2.x')
+        model.connect('sub.par.C1.y', 'sub.par2.C2a.x')
+        model.connect('sub.par.C2.y', 'sub.par2.C1a.x')
+        model.connect('sub.par2.C1a.y', 'sub.C3.x1')
+        model.connect('sub.par2.C2a.y', 'sub.C3.x2')
+
+        model.add_design_var('p.x')
+        model.add_design_var('p2.x')
+        model.add_constraint('sub.par2.C1a.y', lower=0.0)
+        model.add_constraint('sub.par2.C2a.y', lower=0.0)
+        model.add_objective('sub.C3.y', index=-1)
+
+        sub.approx_totals(method='fd')
+
+        prob.setup(mode=mode)
+        prob.run_model()
+        J = prob.compute_totals()
+
+        assert_near_equal(J['sub.par2.C1a.y', 'p2.x'], 6.0 * np.eye(3), 1e-5)
+        assert_near_equal(J['sub.par2.C2a.y', 'p.x'], 6.0 * np.eye(3), 1e-5)
+        assert_near_equal(J['sub.par2.C1a.y', 'p.x'], np.zeros((3, 3)), 1e-5)
+        assert_near_equal(J['sub.par2.C2a.y', 'p2.x'], np.zeros((3, 3)), 1e-5)
+
+    def test_crisscross_exact_totals_fwd(self):
+        self._check_crisscross_totals('fwd')
+
+    def test_crisscross_exact_totals_rev(self):
+        self._check_crisscross_totals('rev')
+
+
 @unittest.skipUnless(MPI and PETScVector, "MPI and PETSc are required.")
 class TestFDWithParallelSubGroups4(TestFDWithParallelSubGroups):
 
